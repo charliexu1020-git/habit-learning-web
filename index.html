@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f6f5f1" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#16181c" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="每日学习">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self' https://*.supabase.co; base-uri 'none'; form-action 'none'">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app.css">
+<title>每日学习</title>
+</head>
+<body>
+<header class="top" id="top" hidden>
+  <div class="top-row">
+    <div class="day" id="dayLabel"></div>
+    <button class="icon-btn" id="btnSettings" aria-label="设置与数据" type="button">设置</button>
+  </div>
+  <div class="bar" id="bar" role="img" aria-label="14 天进度"></div>
+  <div class="week" id="weekLabel"></div>
+</header>
+<main id="app" aria-live="polite"><p class="muted center">加载中…</p></main>
+<noscript><p class="center">需要开启 JavaScript。</p></noscript>
+<script src="config.js"></script>
+<script src="logic.js"></script>
+<script src="store.js"></script>
+<script src="content.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,279 @@
+/* 页面逻辑。所有可变文字用 textContent / DOM 构造,不用 innerHTML 拼接用户输入。
+   预览参数(只影响当前页面,不写入真实数据):
+     ?today=2026-12-22  假装今天是这一天
+     ?mem=1             用内存数据层(刷新即清空)
+     ?seed=gap1|gap3|gap7|w1  内置模拟记录(需配合 mem=1) */
+(function () {
+  var L = window.Logic, C = window.CONTENT, CFG = window.APP_CONFIG || {};
+  var qs = new URLSearchParams(location.search);
+  var TODAY = (/^\d{4}-\d{2}-\d{2}$/.test(qs.get('today') || '') ? qs.get('today') : L.localToday());
+  var app = document.getElementById('app');
+  var units = {}; C.units.forEach(function (u) { units[u.day] = u; });
+  var store, state = { start: null, events: [] }, view = null;
+
+  function el(tag, attrs, kids) {
+    var e = document.createElement(tag);
+    Object.keys(attrs || {}).forEach(function (k) {
+      if (k === 'class') e.className = attrs[k]; else if (k === 'text') e.textContent = attrs[k];
+      else if (k.slice(0, 2) === 'on') e.addEventListener(k.slice(2), attrs[k]); else if (attrs[k] !== false && attrs[k] != null) e.setAttribute(k, attrs[k]);
+    });
+    (kids || []).forEach(function (c) { if (c != null) e.appendChild(typeof c === 'string' ? document.createTextNode(c) : c); });
+    return e;
+  }
+  function clear(n) { while (n.firstChild) n.removeChild(n.firstChild); }
+  function toast(msg) { var t = el('div', { class: 'toast', role: 'status', text: msg }); document.body.appendChild(t); setTimeout(function () { t.remove(); }, 2600); }
+  function arrow() { var s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('width', '20'); s.setAttribute('height', '18'); s.setAttribute('viewBox', '0 0 20 18'); s.setAttribute('aria-hidden', 'true');
+    var p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('d', 'M10 2v11M5 9l5 6 5-6'); p.setAttribute('fill', 'none'); p.setAttribute('stroke', 'currentColor'); p.setAttribute('stroke-width', '2'); p.setAttribute('stroke-linecap', 'round'); p.setAttribute('stroke-linejoin', 'round'); s.appendChild(p); return s; }
+  function linkify(text) {
+    var out = [], re = /(https?:\/\/[^\s)〕]+)/g, last = 0, m;
+    while ((m = re.exec(text))) { out.push(text.slice(last, m.index)); out.push(el('a', { href: m[1], target: '_blank', rel: 'noopener noreferrer', text: m[1] })); last = m.index + m[1].length; }
+    out.push(text.slice(last)); return out;
+  }
+
+  /* ---------- 图表(SVG/DOM,无外链) ---------- */
+  function diagram(d) {
+    var box = el('div', { class: 'card', role: 'group', 'aria-label': d.title }, [el('h2', { text: d.title })]);
+    if (d.type === 'compare') {
+      box.appendChild(el('div', { class: 'cmp' }, [d.a, d.b].map(function (s, i) {
+        return el('div', { class: 'box' + (i ? ' b' : '') }, [el('div', { class: 'head', text: s.head }), el('ul', {}, s.lines.map(function (x) { return el('li', { text: x }); }))]);
+      })));
+    } else if (d.type === 'flow') {
+      var f = el('div', { class: 'flow' });
+      d.steps.forEach(function (t, i) { if (i) f.appendChild(arrow()); f.appendChild(el('div', { class: 'step' }, [el('span', { class: 'n', text: String(i + 1) }), el('span', { text: t })])); });
+      box.appendChild(f);
+    } else if (d.type === 'list') {
+      box.appendChild(el('div', { class: 'items' }, d.items.map(function (it) { return el('div', { class: 'item' }, [el('span', { class: 'tg', text: it.tag }), el('span', { text: it.text })]); })));
+    }
+    if (d.note) box.appendChild(el('p', { class: 'note', text: d.note }));
+    return box;
+  }
+
+  /* ---------- 头部进度 ---------- */
+  function renderTop() {
+    var top = document.getElementById('top'); top.hidden = !state.start;
+    if (!state.start) return;
+    var cal = Math.max(0, Math.min(L.diff(state.start, TODAY) + 1, 99));
+    document.getElementById('dayLabel').textContent = cal < 1 ? '还没开始' : '第 ' + Math.min(cal, 14) + ' / 14 天';
+    var bar = document.getElementById('bar'); clear(bar);
+    var act = {}; L.activeDates(state.events).forEach(function (d) { act[d] = 1; });
+    for (var i = 0; i < 14; i++) {
+      var d = L.addDays(state.start, i);
+      bar.appendChild(el('div', { class: 'cell' + (act[d] ? ' done' : '') + (d === TODAY ? ' today' : '') + (d > TODAY ? ' future' : '') }));
+    }
+    bar.setAttribute('aria-label', '14 天里有 ' + L.activeDates(state.events).filter(function (d) { return d >= state.start && d <= L.addDays(state.start, 13); }).length + ' 天来过');
+    var w1 = L.windowCount(state.events, state.start, 1), w2 = L.windowCount(state.events, state.start, 2);
+    document.getElementById('weekLabel').textContent = '本周来过 ' + L.weekCount(state.events, TODAY) + ' 天 · 第 1 个 7 天:' + w1 + '/7' + (cal > 7 ? ' · 第 2 个 7 天:' + w2 + '/7' : '');
+  }
+
+  /* ---------- 记录 ---------- */
+  function ev(e) { e.ts = new Date().toISOString(); state.events.push(e); return store.addEvent(e).then(function (r) { if (r && r.ok === false) toast('已记在本机待同步,联网后会补发'); renderTop(); return r; }); }
+  function answeredToday(qkey) { return state.events.filter(function (e) { return e.type === 'answer' && e.date === TODAY && e.qkey === qkey; }).pop(); }
+
+  /* ---------- 提问组件 ---------- */
+  function question(q, unit, opts) {
+    opts = opts || {};
+    var wrap = el('div', { class: 'card' });
+    var done = answeredToday(q.qkey);
+    var label = q.kind === 'predict' ? '预测题(没有对错,先猜一下)' : '先想一下(答错不记分)';
+    wrap.appendChild(el('h2', { text: opts.title || label }));
+    wrap.appendChild(el('div', { class: 'q', text: q.q }));
+    var sel = done ? done.choice : null;
+    var list = el('div', { role: 'radiogroup', 'aria-label': '选项' });
+    var btns = q.options.map(function (t, i) {
+      var b = el('button', { type: 'button', class: 'opt', role: 'radio', 'aria-checked': 'false', onclick: function () { if (done) return; sel = i; paint(); } }, [el('span', { class: 'dot' }), el('span', { text: t })]);
+      list.appendChild(b); return b;
+    });
+    wrap.appendChild(list);
+    var ta = el('textarea', { id: 'ta-' + q.qkey, placeholder: '想补充什么,可以写在这里(可不写)', maxlength: '1000', 'aria-label': '文字补充' });
+    wrap.appendChild(el('label', { class: 'l', for: 'ta-' + q.qkey, text: '文字补充(可选)' })); wrap.appendChild(ta);
+    var out = el('div'); var submit = el('button', { type: 'button', class: 'btn', text: '提交并看答案', onclick: doSubmit });
+    var skip = el('button', { type: 'button', class: 'btn ghost', text: '这题先跳过', onclick: function () { out.textContent = ''; reveal(null, true); } });
+    wrap.appendChild(el('div', { class: 'row' }, [submit, skip])); wrap.appendChild(out);
+    function paint() { btns.forEach(function (b, i) { b.className = 'opt' + (sel === i ? ' sel' : ''); b.setAttribute('aria-checked', sel === i ? 'true' : 'false'); }); submit.disabled = sel == null && !ta.value.trim(); }
+    ta.addEventListener('input', paint);
+    function reveal(choice, skipped) {
+      btns.forEach(function (b, i) { b.disabled = true; b.className = 'opt' + (i === q.answer ? ' right' : '') + (choice === i ? ' mine' : ''); });
+      ta.disabled = true; submit.hidden = true; skip.hidden = true;
+      var verdict = (skipped || choice == null || q.kind === 'predict') ? '参考答案' : (choice === q.answer ? '和参考答案一致' : '和参考答案不一样');
+      clear(out);
+      out.appendChild(el('div', { class: 'reveal' }, [el('b', { text: verdict + ':' + q.answerText }),
+        el('span', { class: 'small muted', text: (q.kind === 'predict' ? '预测题不计对错。' : '答错没有任何惩罚,只是帮你记住。') })]));
+      if (opts.onDone) opts.onDone();
+    }
+    function doSubmit() {
+      var text = ta.value.trim(), choice = sel;
+      ev({ type: 'answer', date: TODAY, unit: unit, qkey: q.qkey, kind: q.kind, choice: choice, correct: choice == null ? null : choice === q.answer, text: text || null });
+      done = true; reveal(choice, false);
+    }
+    if (done) { sel = done.choice; ta.value = done.text || ''; paint(); reveal(done.choice, false); } else paint();
+    return wrap;
+  }
+
+  /* ---------- 单元 ---------- */
+  function header(u) {
+    var chips = el('div', { class: 'chips' }, [el('span', { class: 'chip ' + (u.topic || ''), text: u.topicName || '回顾' })]);
+    if (u.block) chips.appendChild(el('span', { class: 'chip', text: u.block === '人' ? '人如何看待和依赖 AI' : 'AI 自身的行为倾向' }));
+    return [chips, el('h1', { text: '第 ' + u.day + ' 天 · ' + u.title })];
+  }
+  function openOnce(u, mode, partial) {
+    var prev = state.events.filter(function (e) { return e.type === 'open' && e.date === TODAY && e.unit === u.day; }).pop();
+    if (prev && (prev.partial === !!partial || !partial)) { if (prev.partial && !partial) { prev.partial = false; return ev({ type: 'open', date: TODAY, unit: u.day, mode: mode, partial: false }); } return Promise.resolve(); }
+    return ev({ type: 'open', date: TODAY, unit: u.day, mode: mode, partial: !!partial });
+  }
+
+  function renderUnit(u, mode) {
+    clear(app); header(u).forEach(function (n) { app.appendChild(n); });
+    if (mode === 'short') app.appendChild(el('div', { class: 'banner', text: '今天是缩短版:题、讲解、来源。场景和微行动先略过。' }));
+    if (u.review) return renderReview(u);
+    var q = u.recall, tail = el('div');
+    openOnce(u, mode, false);
+    app.appendChild(question(q, u.day, { onDone: function () { showRest(); } }));
+    app.appendChild(tail);
+    function showRest() {
+      clear(tail);
+      var c = el('div', { class: 'card' }, [el('h2', { text: '30 秒讲解' }), el('p', { class: 'explain', text: u.explain })]);
+      if (u.caveat) c.appendChild(el('p', { class: 'caveat', text: u.caveat }));
+      if (u.evidence) c.appendChild(el('div', { class: 'ev', text: ({ '🟢': '证据:有元分析或多次重复支持', '🟡': '证据:有保留(综述、单项研究或预印本)', '⚪': '证据:仅元数据' })[u.evidence] }));
+      tail.appendChild(c); tail.appendChild(diagram(u.diagram));
+      if (mode !== 'short') {
+        tail.appendChild(el('div', { class: 'card' }, [el('h2', { text: '工作场景' }), el('p', { class: 'explain', text: u.scene }), el('h2', { text: '微行动(可选,不做也不影响任何记录)' }), el('p', { class: 'explain', text: u.action })]));
+        tail.appendChild(el('div', { class: 'card warm' }, [el('h2', { text: '明天' }), el('p', { class: 'explain', text: u.next.replace(/^明天[:：]?/, '') })]));
+      }
+      tail.appendChild(el('div', { class: 'card' }, [el('h2', { text: '来源' }), el('div', { class: 'src' }, linkify(u.source)), el('p', { class: 'note', text: '摘要已核对,未读全文;“未逐条核对”的标注保留。' })]));
+    }
+    if (answeredToday(q.qkey)) showRest();
+  }
+
+  function renderOneQuestion(u, why) {
+    clear(app); header(u).forEach(function (n) { app.appendChild(n); });
+    app.appendChild(el('div', { class: 'banner', text: why }));
+    var q = u.review ? u.qs[0] : u.recall, tail = el('div');
+    openOnce(u, 'one_question', true);
+    app.appendChild(question(q, u.day, { onDone: function () {
+      clear(tail); tail.appendChild(el('div', { class: 'card' }, [el('p', { class: 'explain', text: '今天到这里就够了。想看今天的完整内容,随时可以点下面的按钮。' }),
+        el('div', { class: 'row' }, [el('button', { type: 'button', class: 'btn ghost', text: '看完整内容', onclick: function () { view = 'full'; render(); } })])]));
+    } }));
+    app.appendChild(tail);
+  }
+
+  function renderReview(u) {
+    var idx = 0, wrap = el('div'); app.appendChild(wrap);
+    openOnce(u, 'normal', false);
+    u.qs.forEach(function (q, i) { wrap.appendChild(question(q, u.day, { title: '回顾 ' + (i + 1) + ' / ' + u.qs.length + '(不计分,答不出可跳过)' })); });
+    app.appendChild(diagram(u.diagram));
+    if (u.selfAssess) renderSelf(u);
+    else app.appendChild(el('div', { class: 'card warm' }, [el('p', { class: 'explain', text: '一周结束,不统计成绩。上面的进度条是这周你哪几天来过。' })]));
+  }
+  function renderSelf(u) {
+    var saved = state.events.filter(function (e) { return e.type === 'self_assess'; }).pop();
+    var f = el('div', { class: 'card' }, [el('h2', { text: '自我评估(只给你自己看,不评分)' })]);
+    var fields = [['start', '开始难不难?', ['很容易', '还行', '有点难', '很难']], ['slot', '哪个时段最容易开始?', ['09:00', '12:45', '23:30', '都差不多']], ['noisy', '每天 3 次通知,觉得?', ['刚好', '有点多', '太多']], ['go', '想继续吗?', ['想', '再看看', '不想']]];
+    var vals = (saved && saved.data) || {}, sels = {};
+    fields.forEach(function (fd) {
+      var id = 'sa-' + fd[0]; f.appendChild(el('label', { class: 'l', for: id, text: fd[1] }));
+      var s = el('select', { id: id }, [el('option', { value: '', text: '请选择' })].concat(fd[2].map(function (o) { return el('option', { value: o, text: o }); })));
+      s.value = vals[fd[0]] || ''; sels[fd[0]] = s; f.appendChild(s);
+    });
+    f.appendChild(el('label', { class: 'l', for: 'sa-note', text: '哪天最想关掉?那天发生了什么?(可选)' }));
+    var note = el('textarea', { id: 'sa-note', maxlength: '1000' }); note.value = vals.note || ''; f.appendChild(note);
+    f.appendChild(el('div', { class: 'row' }, [el('button', { type: 'button', class: 'btn', text: '保存', onclick: function () {
+      var data = { note: note.value.trim() }; Object.keys(sels).forEach(function (k) { data[k] = sels[k].value; });
+      ev({ type: 'self_assess', date: TODAY, unit: u.day, data: data }); toast('已保存');
+    } })]));
+    app.appendChild(f);
+  }
+
+  function renderRestart() {
+    clear(app);
+    app.appendChild(el('h1', { text: '想重新开始吗?' }));
+    app.appendChild(el('div', { class: 'card' }, [el('p', { class: 'explain', text: '有一阵没来了。想重新开始的话,今天只需要答 1 道题,用时不到 1 分钟。没有欠账,也不用补之前的。' }),
+      el('div', { class: 'row' }, [el('button', { type: 'button', class: 'btn', text: '好,答 1 题', onclick: function () { view = 'oneq'; render(); } }),
+        el('button', { type: 'button', class: 'btn ghost', text: '今天先不', onclick: function () { view = 'rest'; render(); } })])]));
+  }
+  function renderQuiet() {
+    clear(app);
+    app.appendChild(el('h1', { text: '今天不用做什么' }));
+    app.appendChild(el('div', { class: 'card' }, [el('p', { class: 'explain', text: '有一阵没来了。这里不会催你。下个周一或下个月 1 号,会有一个重新开始的邀请。想现在就答 1 题,也可以。' }),
+      el('div', { class: 'row' }, [el('button', { type: 'button', class: 'btn', text: '现在答 1 题', onclick: function () { view = 'oneq'; render(); } })])]));
+  }
+
+  /* ---------- 设置与数据 ---------- */
+  function renderSettings() {
+    clear(app); app.appendChild(el('h1', { text: '设置与数据' }));
+    var d = store.describe();
+    app.appendChild(el('div', { class: 'card' }, [el('h2', { text: '你的数据存在哪' }), el('p', { class: 'explain', text: d.where }),
+      el('p', { class: 'note', text: '存的内容:开始日期、每天看过哪个单元、你选的选项、你写的文字、自我评估。作答原话也会存。不存位置、通讯录、设备标识。' })]));
+    var st = el('div', { class: 'card' }, [el('h2', { text: '开始日期' }), el('p', { class: 'note', text: '改开始日期会改变“第几天”。已有记录不会被删除。' })]);
+    var di = el('input', { type: 'date', value: state.start || TODAY, 'aria-label': '开始日期' });
+    st.appendChild(di); st.appendChild(el('div', { class: 'row' }, [el('button', { type: 'button', class: 'btn', text: '保存开始日期', onclick: function () { store.setStart(di.value).then(function () { state.start = di.value; renderTop(); toast('已保存'); }); } })]));
+    app.appendChild(st);
+    var ex = el('div', { class: 'card' }, [el('h2', { text: '导出和删除' })]);
+    ex.appendChild(el('div', { class: 'row' }, [
+      el('button', { type: 'button', class: 'btn ghost', text: '导出全部数据(JSON)', onclick: function () { store.exportAll().then(function (o) { var a = el('a', { href: 'data:application/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(o, null, 1)), download: 'habit-data-' + TODAY + '.json' }); document.body.appendChild(a); a.click(); a.remove(); }); } }),
+      el('button', { type: 'button', class: 'btn ghost', text: '删除我的全部数据', onclick: function () { if (confirm('这会删除你在这里的全部记录和开始日期,不能恢复。确定吗?')) store.deleteAll().then(function () { state = { start: null, events: [] }; toast('已删除'); boot(); }, function (e) { toast('删除失败:' + e.message); }); } })]));
+    app.appendChild(ex);
+    if (store.kind === 'supabase') app.appendChild(el('div', { class: 'card' }, [el('p', { class: 'small', text: '已登录:' + (store.email() || '') + ';待同步 ' + store.pendingCount() + ' 条。' }), el('div', { class: 'row' }, [
+      el('button', { type: 'button', class: 'btn ghost', text: '立即同步', onclick: function () { store.retry().then(function (n) { toast(n ? '还有 ' + n + ' 条没同步' : '已同步'); }); } }),
+      el('button', { type: 'button', class: 'btn ghost', text: '退出登录', onclick: function () { store.logout().then(boot); } })])]));
+    app.appendChild(el('div', { class: 'row' }, [el('button', { type: 'button', class: 'btn', text: '返回今天', onclick: function () { view = null; render(); } })]));
+  }
+
+  function renderStart() {
+    clear(app); app.appendChild(el('h1', { text: '每日学习' }));
+    app.appendChild(el('div', { class: 'card' }, [el('p', { class: 'explain', text: '每天 2~5 分钟:社会心理学和人工智能心理学。先答一题,再看讲解。答错没有惩罚,漏了一天也不扣分。' }),
+      el('p', { class: 'note', text: '先答后看:每天先自己想一下再看答案,通常比直接看更容易记住(一般性说法,本工具未逐条核对)。' }),
+      el('label', { class: 'l', for: 'startDate', text: '从哪天开始算第 1 天?' }), el('input', { id: 'startDate', type: 'date', value: TODAY }),
+      el('div', { class: 'row' }, [el('button', { type: 'button', class: 'btn', text: '开始', onclick: function () { var v = document.getElementById('startDate').value; if (!v) return; store.setStart(v).then(function () { state.start = v; boot(); }); } })])]));
+  }
+
+  function renderLogin() {
+    clear(app); app.appendChild(el('h1', { text: '登录' }));
+    var email = el('input', { type: 'email', id: 'em', autocomplete: 'username', 'aria-label': '邮箱' }), pw = el('input', { type: 'password', id: 'pw', autocomplete: 'current-password', 'aria-label': '密码' }), err = el('p', { class: 'err small', role: 'alert' });
+    app.appendChild(el('div', { class: 'card' }, [el('label', { class: 'l', for: 'em', text: '邮箱' }), email, el('label', { class: 'l', for: 'pw', text: '密码' }), pw, err,
+      el('div', { class: 'row' }, [el('button', { type: 'button', class: 'btn', text: '登录', onclick: function () { err.textContent = ''; store.login(email.value.trim(), pw.value).then(boot, function (e) { err.textContent = e.message; }); } })])]));
+  }
+
+  /* ---------- 路由 ---------- */
+  function render() {
+    renderTop();
+    if (view === 'settings') return renderSettings();
+    if (!state.start) return renderStart();
+    var missed = L.missedDays(state.events, TODAY, state.start), mode = L.modeFor(missed), t = L.todayUnit(state.events, TODAY, state.start, C.meta.totalDays);
+    if (t.state === 'notyet') { clear(app); return app.appendChild(el('div', { class: 'card' }, [el('h1', { text: '还没到第 1 天' }), el('p', { class: 'explain', text: '开始日期是 ' + state.start + '。' })])); }
+    if (t.state === 'finished') { clear(app); return app.appendChild(el('div', { class: 'card' }, [el('h1', { text: '14 天内容已走完' }), el('p', { class: 'explain', text: '可以在“设置”里导出数据,去做两周复盘。' })])); }
+    if (t.state === 'caughtup') { clear(app); return app.appendChild(el('div', { class: 'card' }, [el('h1', { text: '今天的已经看完了' }), el('p', { class: 'explain', text: '明天见。不用提前学。' })])); }
+    var u = units[t.unit], openedToday = state.events.some(function (e) { return e.type === 'open' && e.date === TODAY; });
+    if (view === 'rest') { clear(app); return app.appendChild(el('div', { class: 'card' }, [el('h1', { text: '好的' }), el('p', { class: 'explain', text: '今天不用做什么。想来的时候再来。' })])); }
+    if (view === 'oneq') return renderOneQuestion(u, '今天只问 1 题。');
+    if (view === 'full') return renderUnit(u, 'normal');
+    if (openedToday) { var po = state.events.filter(function (e) { return e.type === 'open' && e.date === TODAY; }).pop(); return po.partial ? renderOneQuestion(u, '今天只问 1 题。') : renderUnit(u, po.mode || 'normal'); }
+    if (mode === 'restart') return L.isInviteDay(TODAY) ? renderRestart() : renderQuiet();
+    if (mode === 'one_question') return renderOneQuestion(u, '有几天没来了,今天只问 1 题,不补之前的。');
+    return renderUnit(u, mode);
+  }
+
+  /* ---------- 启动 ---------- */
+  function seed(kind) {
+    var s = '2026-12-18', ev = [];
+    var o = function (d, n) { ev.push({ type: 'open', date: d, unit: n, mode: 'normal', partial: false }); };
+    if (kind === 'w1') { for (var i = 1; i <= 6; i++) o(L.addDays(s, i - 1), i); }
+    if (kind === 'gap1') { o('2026-12-18', 1); }
+    if (kind === 'gap3') { o('2026-12-18', 1); o('2026-12-19', 2); }
+    if (kind === 'gap7') { o('2026-12-18', 1); }
+    return { start: s, events: ev };
+  }
+  function boot() {
+    view = view === 'settings' ? 'settings' : null;
+    Promise.resolve(store.init()).then(function (r) {
+      if (r && r.needsLogin) { document.getElementById('top').hidden = true; return renderLogin(); }
+      return Promise.all([store.getStart(), store.getEvents()]).then(function (x) { state.start = x[0]; state.events = x[1] || []; render(); });
+    }).catch(function (e) { clear(app); app.appendChild(el('div', { class: 'card' }, [el('p', { class: 'err', text: '加载失败:' + e.message }), el('button', { class: 'btn', type: 'button', text: '重试', onclick: boot })])); });
+  }
+  document.getElementById('btnSettings').addEventListener('click', function () { view = view === 'settings' ? null : 'settings'; render(); });
+  try {
+    if (qs.get('mem') === '1') store = Store.createMemory(qs.get('seed') ? seed(qs.get('seed')) : null);
+    else if (CFG.backend === 'supabase') store = Store.createSupabase(CFG, window.fetch.bind(window), window.localStorage);
+    else store = Store.createLocal(window.localStorage);
+  } catch (e) { clear(app); app.appendChild(el('p', { class: 'err center', text: '配置错误:' + e.message })); return; }
+  boot();
+})();
