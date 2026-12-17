@@ -195,7 +195,7 @@
     app.appendChild(el('div', { class: 'banner', text: why }));
     var q = u.review ? u.qs[0] : u.recall, tail = el('div');
     openOnce(u, 'one_question', true);
-    if (u.v2) { app.appendChild(el('section', { class: 'card warm' }, [el('h2', { text: '今天一句话' }), para(u.oneLine)])); app.appendChild(defCard(u)); }
+    if (u.v2 && !u.review) { app.appendChild(el('section', { class: 'card warm' }, [el('h2', { text: '今天一句话' }), para(u.oneLine)])); app.appendChild(defCard(u)); }
     app.appendChild(question(q, u.day, { onDone: function () {
       clear(tail); tail.appendChild(el('div', { class: 'card' }, [el('p', { class: 'explain', text: '今天到这里就够了。想看今天的完整内容,随时可以点下面的按钮。' }),
         el('div', { class: 'row' }, [el('button', { type: 'button', class: 'btn ghost', text: '看完整内容', onclick: function () { view = 'full'; render(); } })])]));
