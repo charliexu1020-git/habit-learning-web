@@ -69,43 +69,52 @@
   function ev(e) { e.ts = new Date().toISOString(); state.events.push(e); return store.addEvent(e).then(function (r) { if (r && r.ok === false) toast('已记在本机待同步,联网后会补发'); renderTop(); return r; }); }
   function answeredToday(qkey) { return state.events.filter(function (e) { return e.type === 'answer' && e.date === TODAY && e.qkey === qkey; }).pop(); }
 
-  /* ---------- 提问组件 ---------- */
+  /* ---------- 提问组件:点选项即作答,文字补充可选 ---------- */
+  function icon(kind) {
+    var s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 20 20'); s.setAttribute('width', '20'); s.setAttribute('height', '20'); s.setAttribute('aria-hidden', 'true');
+    var p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('fill', 'none'); p.setAttribute('stroke', 'currentColor'); p.setAttribute('stroke-width', '2'); p.setAttribute('stroke-linecap', 'round'); p.setAttribute('stroke-linejoin', 'round');
+    p.setAttribute('d', kind === 'check' ? 'M4 10.5l4 4 8-9' : 'M5 5l10 10M15 5L5 15'); s.appendChild(p); return s;
+  }
   function question(q, unit, opts) {
     opts = opts || {};
-    var wrap = el('div', { class: 'card' });
-    var done = answeredToday(q.qkey);
-    var label = q.kind === 'predict' ? '预测题(没有对错,先猜一下)' : '先想一下(答错不记分)';
-    wrap.appendChild(el('h2', { text: opts.title || label }));
+    var wrap = el('section', { class: 'card qcard' });
+    var done = answeredToday(q.qkey), locked = !!done, sel = done ? done.choice : null;
+    var label = q.kind === 'predict' ? '预测题,没有对错,先猜一下' : '先想一下,答错不记分';
+    wrap.appendChild(el('h2', { class: 'qlabel', text: opts.title || label }));
     wrap.appendChild(el('div', { class: 'q', text: q.q }));
-    var sel = done ? done.choice : null;
-    var list = el('div', { role: 'radiogroup', 'aria-label': '选项' });
+    var list = el('div', { class: 'opts', role: 'radiogroup', 'aria-label': '选项' });
     var btns = q.options.map(function (t, i) {
-      var b = el('button', { type: 'button', class: 'opt', role: 'radio', 'aria-checked': 'false', onclick: function () { if (done) return; sel = i; paint(); } }, [el('span', { class: 'dot' }), el('span', { text: t })]);
+      var b = el('button', { type: 'button', class: 'opt', role: 'radio', 'aria-checked': 'false', onclick: function () { if (locked) return; sel = i; submit(); } }, [el('span', { class: 'mark' }), el('span', { class: 't', text: t })]);
       list.appendChild(b); return b;
     });
     wrap.appendChild(list);
-    var ta = el('textarea', { id: 'ta-' + q.qkey, placeholder: '想补充什么,可以写在这里(可不写)', maxlength: '1000', 'aria-label': '文字补充' });
-    wrap.appendChild(el('label', { class: 'l', for: 'ta-' + q.qkey, text: '文字补充(可选)' })); wrap.appendChild(ta);
-    var out = el('div'); var submit = el('button', { type: 'button', class: 'btn', text: '提交并看答案', onclick: doSubmit });
-    var skip = el('button', { type: 'button', class: 'btn ghost', text: '这题先跳过', onclick: function () { out.textContent = ''; reveal(null, true); } });
-    wrap.appendChild(el('div', { class: 'row' }, [submit, skip])); wrap.appendChild(out);
-    function paint() { btns.forEach(function (b, i) { b.className = 'opt' + (sel === i ? ' sel' : ''); b.setAttribute('aria-checked', sel === i ? 'true' : 'false'); }); submit.disabled = sel == null && !ta.value.trim(); }
-    ta.addEventListener('input', paint);
-    function reveal(choice, skipped) {
-      btns.forEach(function (b, i) { b.disabled = true; b.className = 'opt' + (i === q.answer ? ' right' : '') + (choice === i ? ' mine' : ''); });
-      ta.disabled = true; submit.hidden = true; skip.hidden = true;
+    var out = el('div', { class: 'out', 'aria-live': 'polite' }); wrap.appendChild(out);
+    var ta = el('textarea', { id: 'ta-' + q.qkey, placeholder: '想到什么写什么,可以不写', maxlength: '1000', 'aria-label': '文字补充' });
+    var save = el('button', { type: 'button', class: 'btn small', text: '保存这句话', onclick: saveNote });
+    var more = el('details', { class: 'fold more' }, [el('summary', { text: '补一句想法(可选)' }), el('div', { class: 'foldbody' }, [ta, el('div', { class: 'row' }, [save])])]);
+    var skip = el('button', { type: 'button', class: 'linkbtn', text: '这题先跳过', onclick: function () { locked = true; reveal(null, true); } });
+    wrap.appendChild(more); wrap.appendChild(el('div', { class: 'skiprow' }, [skip]));
+    function record() { return ev({ type: 'answer', date: TODAY, unit: unit, qkey: q.qkey, kind: q.kind, choice: sel, correct: sel == null ? null : sel === q.answer, text: ta.value.trim() || null }); }
+    function submit() { record(); locked = true; reveal(sel, false, true); }
+    function saveNote() {
+      if (!ta.value.trim() && sel == null) return;
+      if (locked) { record(); toast('已保存'); } else { record(); locked = true; reveal(sel, false, true); }
+    }
+    function reveal(choice, skipped, fresh) {
+      btns.forEach(function (b, i) {
+        var right = i === q.answer, mine = choice === i;
+        b.className = 'opt' + (right ? ' right' : '') + (mine ? ' mine' : ''); b.disabled = true; b.setAttribute('aria-checked', mine ? 'true' : 'false');
+        var m = b.firstChild; clear(m); if (right) m.appendChild(icon('check')); else if (mine) m.appendChild(icon('x'));
+      });
+      skip.hidden = true;
       var verdict = (skipped || choice == null || q.kind === 'predict') ? '参考答案' : (choice === q.answer ? '和参考答案一致' : '和参考答案不一样');
       clear(out);
-      out.appendChild(el('div', { class: 'reveal' }, [el('b', { text: verdict + ':' + q.answerText }),
+      out.appendChild(el('div', { class: 'reveal' }, [el('b', { text: verdict }), el('p', { class: 'ans', text: q.answerText }),
         el('span', { class: 'small muted', text: (q.kind === 'predict' ? '预测题不计对错。' : '答错没有任何惩罚,只是帮你记住。') })]));
+      if (fresh && out.scrollIntoView) out.scrollIntoView({ block: 'nearest', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
       if (opts.onDone) opts.onDone();
     }
-    function doSubmit() {
-      var text = ta.value.trim(), choice = sel;
-      ev({ type: 'answer', date: TODAY, unit: unit, qkey: q.qkey, kind: q.kind, choice: choice, correct: choice == null ? null : choice === q.answer, text: text || null });
-      done = true; reveal(choice, false);
-    }
-    if (done) { sel = done.choice; ta.value = done.text || ''; paint(); reveal(done.choice, false); } else paint();
+    if (done) { ta.value = done.text || ''; if (ta.value) more.open = true; reveal(done.choice, false, false); }
     return wrap;
   }
 
@@ -125,23 +134,60 @@
     clear(app); header(u).forEach(function (n) { app.appendChild(n); });
     if (mode === 'short') app.appendChild(el('div', { class: 'banner', text: '今天是缩短版:题、讲解、来源。场景和微行动先略过。' }));
     if (u.review) return renderReview(u);
+    if (u.v2) return renderUnit2(u, mode);
     var q = u.recall, tail = el('div');
     openOnce(u, mode, false);
     app.appendChild(question(q, u.day, { onDone: function () { showRest(); } }));
     app.appendChild(tail);
     function showRest() {
       clear(tail);
-      var c = el('div', { class: 'card' }, [el('h2', { text: '30 秒讲解' }), el('p', { class: 'explain', text: u.explain })]);
+      var c = el('section', { class: 'card' }, [el('h2', { text: '30 秒讲解' }), el('p', { class: 'explain', text: u.explain })]);
       if (u.caveat) c.appendChild(el('p', { class: 'caveat', text: u.caveat }));
-      if (u.evidence) c.appendChild(el('div', { class: 'ev', text: ({ '🟢': '证据:有元分析或多次重复支持', '🟡': '证据:有保留(综述、单项研究或预印本)', '⚪': '证据:仅元数据' })[u.evidence] }));
       tail.appendChild(c); tail.appendChild(diagram(u.diagram));
       if (mode !== 'short') {
         tail.appendChild(el('div', { class: 'card' }, [el('h2', { text: '工作场景' }), el('p', { class: 'explain', text: u.scene }), el('h2', { text: '微行动(可选,不做也不影响任何记录)' }), el('p', { class: 'explain', text: u.action })]));
         tail.appendChild(el('div', { class: 'card warm' }, [el('h2', { text: '明天' }), el('p', { class: 'explain', text: u.next.replace(/^明天[:：]?/, '') })]));
       }
-      tail.appendChild(el('div', { class: 'card' }, [el('h2', { text: '来源' }), el('div', { class: 'src' }, linkify(u.source)), el('p', { class: 'note', text: '摘要已核对,未读全文;“未逐条核对”的标注保留。' })]));
+      var EV = { '🟢': ['ok', '证据:有元分析或多次重复支持'], '🟡': ['warn', '证据:有保留(综述、单项研究或预印本)'], '⚪': ['mute', '证据:仅元数据'] }[u.evidence];
+      var body = [];
+      if (EV) body.push(el('p', { class: 'ev', text: EV[1] }));
+      body.push(el('div', { class: 'src' }, linkify(u.source)), el('p', { class: 'note', text: '摘要已核对,未读全文;“未逐条核对”的标注保留。' }));
+      tail.appendChild(el('details', { class: 'fold srcfold' }, [el('summary', {}, [el('span', { class: 'evdot ' + (EV ? EV[0] : 'mute'), 'aria-hidden': 'true' }), el('span', { text: '证据与来源' })]), el('div', { class: 'foldbody' }, body)]));
     }
     if (answeredToday(q.qkey)) showRest();
+  }
+
+  /* 新结构(v2):一句话 → 昨天回顾 → 定义+场景 → 应用题 → 用起来 → 折叠证据 → 明天 */
+  function para(t, cls) { return el('p', { class: cls || 'explain', text: t }); }
+  function defCard(u) { var kids = [el('h2', { text: '一句话定义' }), para(u.define), el('h2', { text: '一个场景' })]; u.scene.forEach(function (t) { kids.push(para(t)); }); if (u.sceneNote) kids.push(para(u.sceneNote, 'caveat')); return el('section', { class: 'card' }, kids); }
+  function renderUnit2(u, mode) {
+    var short = mode === 'short';
+    if (short) app.appendChild(el('div', { class: 'banner', text: '今天是缩短版:一句话、定义、1 道题、来源。昨天回顾和“用起来”先略过。' }));
+    openOnce(u, mode, false);
+    app.appendChild(el('section', { class: 'card warm' }, [el('h2', { text: '今天一句话' }), para(u.oneLine)]));
+    var mid = el('div'), tail = el('div'), q = u.recall;
+    app.appendChild(mid); app.appendChild(tail);
+    function showDefine() {
+      clear(mid); mid.appendChild(defCard(u));
+      mid.appendChild(question(q, u.day, { title: '应用题(点一个就行,不计分)', onDone: showTail }));
+    }
+    function showTail() {
+      clear(tail);
+      if (!short) {
+        var kids = [el('h2', { text: '用起来(可选,不做也不影响任何记录)' }), para(u.action)];
+        if (u.actionNote) kids.push(para(u.actionNote, 'caveat'));
+        tail.appendChild(el('section', { class: 'card' }, kids));
+      }
+      var EV = { '🟢': ['ok', '证据:有元分析或多次重复支持'], '🟡': ['warn', '证据:有保留(综述、单项研究或预印本)'], '⚪': ['mute', '证据:仅元数据'] }[u.evidence];
+      var body = u.evidenceText.map(function (t) { return para(t, 'small'); });
+      body.push(diagram(u.diagram));
+      body.push(el('div', { class: 'src' }, linkify(u.source)), el('p', { class: 'note', text: '摘要已核对,未读全文;“未逐条核对”的标注保留。' }));
+      tail.appendChild(el('details', { class: 'fold srcfold' }, [el('summary', {}, [el('span', { class: 'evdot ' + (EV ? EV[0] : 'mute'), 'aria-hidden': 'true' }), el('span', { text: '证据与来源(论文只做证据,不考)' })]), el('div', { class: 'foldbody' }, body)]));
+      if (!short) tail.appendChild(el('div', { class: 'card warm' }, [el('h2', { text: '明天' }), para(u.next.replace(/^明天[:：]?/, ''))]));
+    }
+    if (u.prev && !short) {
+      app.insertBefore(question(u.prev, u.day, { title: '昨天回顾(1 题,先想一下,不计分)', onDone: showDefine }), mid);
+    } else showDefine();
   }
 
   function renderOneQuestion(u, why) {
@@ -149,6 +195,7 @@
     app.appendChild(el('div', { class: 'banner', text: why }));
     var q = u.review ? u.qs[0] : u.recall, tail = el('div');
     openOnce(u, 'one_question', true);
+    if (u.v2) { app.appendChild(el('section', { class: 'card warm' }, [el('h2', { text: '今天一句话' }), para(u.oneLine)])); app.appendChild(defCard(u)); }
     app.appendChild(question(q, u.day, { onDone: function () {
       clear(tail); tail.appendChild(el('div', { class: 'card' }, [el('p', { class: 'explain', text: '今天到这里就够了。想看今天的完整内容,随时可以点下面的按钮。' }),
         el('div', { class: 'row' }, [el('button', { type: 'button', class: 'btn ghost', text: '看完整内容', onclick: function () { view = 'full'; render(); } })])]));
