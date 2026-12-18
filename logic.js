@@ -71,7 +71,44 @@
     return activeDates(events).filter(function (d) { return d >= a && d <= b; }).length;
   }
 
-  return { parse: parse, fmt: fmt, diff: diff, addDays: addDays, weekday: weekday, weekStart: weekStart, localToday: localToday,
+  /* ---- 学习统计:全部从 events 现算,不伪造 ----
+     units: 单元元数据 [{day, topic, review, qkeys:[...]}];events: store 里的事件。
+     口径:
+       - 学过的天数 = 完整打开过(非 partial)的不同单元数;
+       - 答题 = 每个 (date,qkey) 取最后一条 answer;选了选项算「已答」,没选且没文字算「跳过」,只写字算「只写了想法」;
+       - 正确率 = 选了选项的题里 correct===true 的比例;只在有选项作答时给出(否则 null);
+       - 笔记 = 有文字的答案数;
+       - 按主题分布 = 已学单元按 topic(S/A)计数;回顾日 topic 为空,单独算。 */
+  function learningStats(events, units, start, today, total) {
+    total = total || 14;
+    var opened = openedUnits(events), byUnit = {}, last = {};
+    units.forEach(function (u) { byUnit[u.day] = u; });
+    events.forEach(function (e) { if (e.type === 'answer' && e.qkey) last[e.date + '|' + e.qkey] = e; });
+    var ans = Object.keys(last).map(function (k) { return last[k]; });
+    var chosen = ans.filter(function (a) { return a.choice != null; });
+    var correct = chosen.filter(function (a) { return a.correct === true; }).length;
+    var skipped = ans.filter(function (a) { return a.choice == null && !(a.text && String(a.text).trim()); }).length;
+    var notes = ans.filter(function (a) { return a.text && String(a.text).trim(); }).length;
+    var topics = { S: 0, A: 0, review: 0 };
+    Object.keys(opened).forEach(function (n) { var u = byUnit[n]; if (!u) return; if (u.review) topics.review++; else if (u.topic === 'S') topics.S++; else if (u.topic === 'A') topics.A++; });
+    var topicTotals = { S: 0, A: 0, review: 0 };
+    units.forEach(function (u) { if (u.review) topicTotals.review++; else if (u.topic === 'S') topicTotals.S++; else if (u.topic === 'A') topicTotals.A++; });
+    var cal = start ? Math.max(0, Math.min(diff(start, today) + 1, 999)) : 0;
+    var days = [], act = {};
+    activeDates(events).forEach(function (d) { act[d] = 1; });
+    var perDay = {};
+    ans.forEach(function (a) { perDay[a.date] = (perDay[a.date] || 0) + 1; });
+    for (var i = 0; i < total; i++) {
+      var d = start ? addDays(start, i) : null;
+      days.push({ i: i + 1, date: d, active: !!(d && act[d]), future: !!(d && d > today), today: d === today, answered: d ? (perDay[d] || 0) : 0 });
+    }
+    var cur = null, learned = Object.keys(opened).length;
+    return { total: total, learned: learned, calendarDay: Math.min(cal, total), activeDays: days.filter(function (x) { return x.active; }).length,
+      answered: ans.length, chosen: chosen.length, correct: correct, accuracy: chosen.length ? correct / chosen.length : null,
+      skipped: skipped, notes: notes, topics: topics, topicTotals: topicTotals, days: days, opened: opened };
+  }
+
+  return { learningStats: learningStats, parse: parse, fmt: fmt, diff: diff, addDays: addDays, weekday: weekday, weekStart: weekStart, localToday: localToday,
     activeDates: activeDates, missedDays: missedDays, modeFor: modeFor, isInviteDay: isInviteDay, openedUnits: openedUnits,
     todayUnit: todayUnit, weekCount: weekCount, windowCount: windowCount };
 });

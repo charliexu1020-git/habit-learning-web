@@ -19,14 +19,17 @@
 </head>
 <body>
 <header class="top" id="top" hidden>
-  <div class="top-row">
-    <div class="day" id="dayLabel"></div>
-    <button class="icon-btn" id="btnSettings" aria-label="设置与数据" type="button">设置</button>
+  <div class="top-in">
+    <div class="top-row">
+      <div class="day" id="dayLabel"></div>
+      <div class="bar" id="bar" role="img" aria-label="14 天进度"></div>
+      <nav class="nav topnav" id="topnav" aria-label="主导航"></nav>
+    </div>
+    <div class="week" id="weekLabel"></div>
   </div>
-  <div class="bar" id="bar" role="img" aria-label="14 天进度"></div>
-  <div class="week" id="weekLabel"></div>
 </header>
 <main id="app" aria-live="polite"><p class="muted center">加载中…</p></main>
+<nav class="tabbar" id="tabbar" aria-label="主导航" hidden><div class="nav" id="tabnav"></div></nav>
 <noscript><p class="center">需要开启 JavaScript。</p></noscript>
 <script src="config.js"></script>
 <script src="logic.js"></script>

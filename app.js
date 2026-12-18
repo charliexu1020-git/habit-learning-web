@@ -14,7 +14,7 @@
   function el(tag, attrs, kids) {
     var e = document.createElement(tag);
     Object.keys(attrs || {}).forEach(function (k) {
-      if (k === 'class') e.className = attrs[k]; else if (k === 'text') e.textContent = attrs[k];
+      if (k === 'class') e.className = attrs[k]; else if (k === 'text') e.textContent = attrs[k]; else if (k === 'style') { String(attrs[k]).split(';').forEach(function (d) { var i = d.indexOf(':'); if (i > 0) e.style.setProperty(d.slice(0, i).trim(), d.slice(i + 1).trim()); }); }
       else if (k.slice(0, 2) === 'on') e.addEventListener(k.slice(2), attrs[k]); else if (attrs[k] !== false && attrs[k] != null) e.setAttribute(k, attrs[k]);
     });
     (kids || []).forEach(function (c) { if (c != null) e.appendChild(typeof c === 'string' ? document.createTextNode(c) : c); });
@@ -63,6 +63,197 @@
     bar.setAttribute('aria-label', '14 天里有 ' + L.activeDates(state.events).filter(function (d) { return d >= state.start && d <= L.addDays(state.start, 13); }).length + ' 天来过');
     var w1 = L.windowCount(state.events, state.start, 1), w2 = L.windowCount(state.events, state.start, 2);
     document.getElementById('weekLabel').textContent = '本周来过 ' + L.weekCount(state.events, TODAY) + ' 天 · 第 1 个 7 天:' + w1 + '/7' + (cal > 7 ? ' · 第 2 个 7 天:' + w2 + '/7' : '');
+  }
+
+
+  /* ---------- 导航:今天 / 统计 / 图谱 / 设置(手机底部栏,宽屏在顶栏)---------- */
+  var SVGNS = 'http://www.w3.org/2000/svg';
+  function svgIcon(paths) {
+    var s = document.createElementNS(SVGNS, 'svg'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-hidden', 'true');
+    paths.forEach(function (d) { var p = document.createElementNS(SVGNS, 'path'); p.setAttribute('d', d); s.appendChild(p); }); return s;
+  }
+  var ICONS = {
+    today: ['M5 4h14a1 1 0 011 1v14a1 1 0 01-1 1H5a1 1 0 01-1-1V5a1 1 0 011-1z', 'M8 9h8M8 13h8M8 17h5'],
+    stats: ['M4 20V10M10 20V4M16 20v-7M22 20H2'],
+    graph: ['M6 7a2 2 0 100-4 2 2 0 000 4zM18 9a2 2 0 100-4 2 2 0 000 4zM12 21a2 2 0 100-4 2 2 0 000 4z', 'M7.6 6.2l8.8 1.6M7 7l4 10M17 10l-4 7'],
+    settings: ['M4 7h10M18 7h2M4 17h2M10 17h10', 'M16 5v4M8 15v4']
+  };
+  var NAV = [['today', '今天', null], ['stats', '统计', 'stats'], ['graph', '图谱', 'graph'], ['settings', '设置', 'settings']];
+  function currentTab() { return view === 'stats' ? 'stats' : view === 'graph' ? 'graph' : view === 'settings' ? 'settings' : 'today'; }
+  function renderNav() {
+    var show = !!state.start, tab = document.getElementById('tabbar');
+    tab.hidden = !show; document.body.classList.toggle('has-tab', show);
+    ['tabnav', 'topnav'].forEach(function (id) {
+      var box = document.getElementById(id); clear(box);
+      if (!show) return;
+      NAV.forEach(function (n) {
+        var b = el('button', { type: 'button', 'aria-label': n[1], onclick: function () { view = n[2]; render(); window.scrollTo(0, 0); } }, [svgIcon(ICONS[n[0]]), el('span', { text: n[1] })]);
+        if (currentTab() === n[0]) b.setAttribute('aria-current', 'page');
+        box.appendChild(b);
+      });
+    });
+    app.classList.toggle('pad-tab', show); app.classList.toggle('wide', view === 'stats' || view === 'graph');
+  }
+
+  /* ---------- 统计:全部由 events 现算,不伪造,不催促 ---------- */
+  function statsInput() {
+    return C.units.map(function (u) { return { day: u.day, topic: u.topic, review: !!u.review }; });
+  }
+  function emptyBlock(title, text, btn) {
+    var kids = [el('p', { class: 'explain', text: text })];
+    if (btn) kids.push(el('div', { class: 'row', style: 'justify-content:center' }, [btn]));
+    return el('section', { class: 'card empty' }, [svgIcon(['M12 3a9 9 0 100 18 9 9 0 000-18z', 'M12 8v5M12 16.5v.01']), el('h2', { text: title })].concat(kids));
+  }
+  function ringEl(done, total) {
+    var R = 46, CIR = 2 * Math.PI * R, pct = total ? done / total : 0;
+    var s = document.createElementNS(SVGNS, 'svg'); s.setAttribute('viewBox', '0 0 112 112'); s.setAttribute('aria-hidden', 'true');
+    [['trk', CIR, CIR], ['val', CIR, CIR * (1 - pct)]].forEach(function (a) {
+      var c = document.createElementNS(SVGNS, 'circle'); c.setAttribute('class', a[0]); c.setAttribute('cx', '56'); c.setAttribute('cy', '56'); c.setAttribute('r', String(R));
+      c.setAttribute('fill', 'none'); c.setAttribute('stroke-width', '10'); c.setAttribute('stroke-linecap', 'round'); c.setAttribute('stroke-dasharray', String(a[1])); c.setAttribute('stroke-dashoffset', String(a[2])); s.appendChild(c);
+    });
+    return el('div', { class: 'ring' }, [s, el('div', { class: 'c' }, [el('b', { text: done + '/' + total }), el('span', { text: '看过' })])]);
+  }
+  function renderStats() {
+    clear(app);
+    var st = L.learningStats(state.events, statsInput(), state.start, TODAY, C.meta.totalDays);
+    app.appendChild(el('div', { class: 'vhead' }, [el('h1', { text: '学习统计' })]));
+    app.appendChild(el('p', { class: 'lede', text: '这些数字只来自你在这里的记录,只给你自己看。没有排名,也不需要连续。漏了的天不会被扣分。' }));
+    if (!st.learned && !st.answered) {
+      app.appendChild(emptyBlock('还没有数据', '从今天的内容开始,这里会慢慢长出你的学习轨迹。', el('button', { type: 'button', class: 'btn', text: '去看今天的', onclick: function () { view = null; render(); } })));
+      return;
+    }
+    var pct = function (x) { return x == null ? '—' : Math.round(x * 100) + '%'; };
+    var kp = function (v, k, sub) { return el('div', { class: 'card kpi' }, [el('div', { class: 'v' }, [String(v)].concat(sub ? [el('small', { text: ' ' + sub })] : [])), el('div', { class: 'k', text: k })]); };
+    app.appendChild(el('div', { class: 'kpis' }, [kp(st.learned, '已看过的单元', '/ ' + st.total), kp(st.activeDays, '来过的天数'), kp(st.answered, '已答题'), kp(pct(st.accuracy), '选择题答对率', st.chosen ? '(' + st.correct + '/' + st.chosen + ')' : '')]));
+    var g = el('div', { class: 'grid stats-grid', style: 'margin-top:14px' }); app.appendChild(g);
+
+    // 旅程:进度环 + 当前状态
+    var calDay = st.calendarDay, curLabel = state.start && state.start > TODAY ? '还没到第 1 天' : '今天是第 ' + calDay + ' 天';
+    g.appendChild(el('section', { class: 'card' }, [el('h2', { text: '14 天旅程' }), el('div', { class: 'ringwrap' }, [ringEl(st.learned, st.total), el('div', {}, [el('p', { class: 'explain', style: 'margin:0', text: curLabel }), el('p', { class: 'note', text: st.learned >= st.total ? '14 天的内容都看过了。' : '看过 ' + st.learned + ' 个,还有 ' + (st.total - st.learned) + ' 个。慢一点没关系。' })])])]));
+
+    // 日历:14 天,7 列
+    var cal = el('div', { class: 'cal', role: 'img', 'aria-label': '14 天里有 ' + st.activeDays + ' 天来过' });
+    st.days.forEach(function (d) {
+      cal.appendChild(el('div', { class: 'd' + (d.active ? ' done' : '') + (d.today ? ' today' : '') + (d.future ? ' future' : '') }, [String(d.i), el('small', { text: d.date ? d.date.slice(5).replace('-', '/') : '' })]));
+    });
+    g.appendChild(el('section', { class: 'card span2' }, [el('h2', { text: '哪几天来过' }), cal, el('p', { class: 'note', text: '实心 = 那天打开或作答过。空的 = 没来,不用补。' })]));
+
+    // 每日答题柱状
+    var maxA = Math.max.apply(null, st.days.map(function (d) { return d.answered; }).concat([1]));
+    var bars = el('div', { class: 'bars', role: 'img', 'aria-label': '每日已答题数' });
+    st.days.forEach(function (d) { bars.appendChild(el('div', { class: 'b' + (d.answered ? '' : ' none') + (d.future ? ' future' : '') }, [el('i', { style: 'height:' + (d.answered ? Math.max(6, Math.round(d.answered / maxA * 100)) : 3) + '%' }), el('span', { text: String(d.i) })])); });
+    g.appendChild(el('section', { class: 'card span2' }, [el('h2', { text: '每天答了几题' }), bars]));
+
+    // 主题分布
+    var row = function (cls, name, n, tot) { return el('div', { class: 'r' }, [el('span', {}, [el('i', { class: 'dot ' + cls }), name]), el('div', { class: 't', role: 'img', 'aria-label': name + ' ' + n + '/' + tot }, [el('i', { class: cls, style: 'width:' + (tot ? Math.round(n / tot * 100) : 0) + '%' })]), el('span', { class: 'muted', text: n + '/' + tot })]); };
+    g.appendChild(el('section', { class: 'card' }, [el('h2', { text: '两个主题各学了多少' }), el('div', { class: 'hbar' }, [row('S', '社会心理学', st.topics.S, st.topicTotals.S), row('A', '人工智能心理学', st.topics.A, st.topicTotals.A), row('R', '回顾日', st.topics.review, st.topicTotals.review)])]));
+
+    // 作答情况
+    g.appendChild(el('section', { class: 'card' }, [el('h2', { text: '作答情况' }), el('ul', { class: 'flat' }, [
+      el('li', {}, [el('span', { class: 'tg', text: String(st.chosen) }), '选了选项的题']),
+      el('li', {}, [el('span', { class: 'tg', text: String(st.notes) }), '写过想法的题']),
+      el('li', {}, [el('span', { class: 'tg', text: String(st.skipped) }), '先跳过的题'])]),
+      el('p', { class: 'note', text: '“看过”指打开过那一天的内容。答错没有惩罚,跳过不影响任何东西。' })]));
+  }
+
+  /* ---------- 知识图谱:SVG 本地绘制,点节点看概念卡 ---------- */
+  var gstate = { lane: 'all', sel: null };
+  function learnedSet() { return L.openedUnits(state.events); }
+  function nodeStatus(day, learned) {
+    var cal = state.start ? L.diff(state.start, TODAY) + 1 : 0, t = state.start ? L.todayUnit(state.events, TODAY, state.start, C.meta.totalDays) : null;
+    if (learned[day]) return 'learned';
+    if (t && t.state === 'unit' && t.unit === day) return 'today';
+    return 'future';
+  }
+  function renderGraph() {
+    clear(app);
+    var G = C.graph, learned = learnedSet();
+    app.appendChild(el('div', { class: 'vhead' }, [el('h1', { text: '知识图谱' })]));
+    app.appendChild(el('p', { class: 'lede', text: '这是学习地图,不是考核。每个圆是一天的核心概念,线是内容里的前后呼应和对比。点一个看看它和谁有关。' }));
+    var tools = el('div', { class: 'gtools', role: 'group', 'aria-label': '按主题筛选' });
+    [['all', '全部'], ['S', '社会心理学'], ['H', 'AI · 人'], ['M', 'AI · 机']].forEach(function (x) {
+      tools.appendChild(el('button', { type: 'button', class: 'fchip', 'aria-pressed': String(gstate.lane === x[0]), text: x[1], onclick: function () { gstate.lane = x[0]; if (gstate.sel && gstate.lane !== 'all' && laneOf(gstate.sel) !== gstate.lane) gstate.sel = null; renderGraph(); } }));
+    });
+    app.appendChild(tools);
+    if (!state.start) { app.appendChild(emptyBlock('还没开始', '选好开始日期后,图谱会随着你学过的概念亮起来。')); return; }
+    var wrap = el('div', { class: 'gwrap' }), mapCard = el('section', { class: 'card gmap' }), side = el('aside', { class: 'card gcard', 'aria-live': 'polite' });
+    wrap.appendChild(mapCard); wrap.appendChild(side); app.appendChild(wrap);
+    mapCard.appendChild(buildMap(G, learned, side, Math.max(280, mapCard.clientWidth - 16)));
+    mapCard.appendChild(el('div', { class: 'legend' }, [
+      el('span', { class: 'k' }, [el('i', { class: 'l' }), '已学']), el('span', { class: 'k' }, [el('i', { class: 't' }), '今天']), el('span', { class: 'k' }, [el('i', { class: 'f' }), '还没学']),
+      el('span', { class: 'k' }, [el('s'), '前后呼应']), el('span', { class: 'k' }, [el('s', { class: 'c' }), '对比'])]));
+    showConcept(side, G, learned);
+  }
+  function laneOf(day) { var n = C.graph.nodes.filter(function (x) { return x.day === day; })[0]; return n ? n.lane : null; }
+  function buildMap(G, learned, side, W) {
+    /* 布局:三条泳道,节点按天序排。圆只放「天」的数字,概念名放在圆下方(不会溢出圆)。
+       手机:每条泳道 3 列、可换行;宽屏:每条泳道一行,按天序横排。viewBox 随布局算,SVG 按宽度缩放,字号不会小于 11px 视觉大小。 */
+    var narrow = W < 460, R = narrow ? 26 : 28, top = 8, padL = 8;
+    var cols = Math.max(3, Math.floor((W - 2 * padL - 16) / 120)), cellW = (W - 2 * padL - 16) / cols, rowH = 100, laneHead = 30;
+    var lanes = G.lanes.map(function (ln) { return { id: ln.id, name: ln.name, nodes: G.nodes.filter(function (n) { return n.lane === ln.id; }).sort(function (a, b) { return a.day - b.day; }) }; });
+    var pos = {}, y = top, laneBoxes = [];
+    lanes.forEach(function (ln) {
+      var rows = Math.max(1, Math.ceil(ln.nodes.length / cols)), h = laneHead + rows * rowH + 6;
+      laneBoxes.push({ y: y, h: h, name: ln.name });
+      ln.nodes.forEach(function (n, i) { var r = Math.floor(i / cols), c = i % cols; pos[n.day] = { x: padL + 8 + cellW * (c + .5), y: y + laneHead + r * rowH + R + 4 }; });
+      y += h + 8;
+    });
+    var H = y;
+    var svg = document.createElementNS(SVGNS, 'svg'); svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H); svg.setAttribute('role', 'group'); svg.setAttribute('aria-label', '知识图谱:12 个概念');
+    var mk = function (tag, attrs) { var e = document.createElementNS(SVGNS, tag); Object.keys(attrs || {}).forEach(function (k) { e.setAttribute(k, attrs[k]); }); return e; };
+    laneBoxes.forEach(function (lb) {
+      svg.appendChild(mk('rect', { class: 'lane-bg', x: padL, y: lb.y, width: W - 2 * padL, height: lb.h, rx: 12 }));
+      var t = mk('text', { class: 'lane-t', x: padL + 12, y: lb.y + 20 }); t.textContent = lb.name; svg.appendChild(t);
+    });
+    var edgeEls = [];
+    G.edges.forEach(function (e) {
+      var a = pos[e.a], b = pos[e.b]; if (!a || !b) return;
+      var dx = b.x - a.x, dy = b.y - a.y, dist = Math.sqrt(dx * dx + dy * dy) || 1, sx = a.x + dx / dist * R, sy = a.y + dy / dist * R, ex = b.x - dx / dist * R, ey = b.y - dy / dist * R;
+      var bend = Math.abs(dy) < 4 ? -30 : 0, mx = (sx + ex) / 2 + (bend ? 0 : -dy * 0.12), my = (sy + ey) / 2 + bend + (bend ? 0 : dx * 0.12);
+      var p = mk('path', { class: 'edge ' + e.kind, d: 'M' + sx + ',' + sy + ' Q' + mx + ',' + my + ' ' + ex + ',' + ey, 'data-a': e.a, 'data-b': e.b });
+      svg.appendChild(p); edgeEls.push(p);
+    });
+    G.nodes.forEach(function (n) {
+      var p = pos[n.day], st = nodeStatus(n.day, learned), dim = gstate.lane !== 'all' && n.lane !== gstate.lane;
+      var g = mk('g', { class: 'node ' + n.lane + ' ' + st + (dim ? ' dim' : '') + (gstate.sel === n.day ? ' sel' : ''), tabindex: '0', role: 'button', 'aria-label': n.label + ',第 ' + n.day + ' 天,' + (st === 'learned' ? '已学' : st === 'today' ? '今天' : '还没学'), 'data-day': n.day, transform: 'translate(' + p.x + ',' + p.y + ')' });
+      g.appendChild(mk('rect', { class: 'hit', x: -cellW / 2 + 2, y: -R - 4, width: cellW - 4, height: rowH - 6, fill: 'transparent' }));
+      g.appendChild(mk('circle', { class: 'nb', r: R }));
+      var num = mk('text', { class: 'nnum', y: 6 }); num.textContent = String(n.day); g.appendChild(num);
+      var lab = mk('text', { class: 'nlabel', y: R + 19 }), l = n.label, br = cellW >= 118 ? 8 : 5;
+      if (l.length > br) { var h = Math.ceil(l.length / 2); var t1 = mk('tspan', { x: 0 }); t1.textContent = l.slice(0, h); var t2 = mk('tspan', { x: 0, dy: 17 }); t2.textContent = l.slice(h); lab.appendChild(t1); lab.appendChild(t2); }
+      else lab.textContent = l;
+      g.appendChild(lab);
+      var pick = function () { gstate.sel = n.day; document.querySelectorAll('.gmap .node').forEach(function (x) { x.classList.toggle('sel', Number(x.getAttribute('data-day')) === n.day); }); highlight(edgeEls, n.day); showConcept(side, C.graph, learnedSet()); if (side.scrollIntoView && window.innerWidth < 1000) side.scrollIntoView({ block: 'nearest', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); };
+      g.addEventListener('click', pick); g.addEventListener('keydown', function (ev2) { if (ev2.key === 'Enter' || ev2.key === ' ') { ev2.preventDefault(); pick(); } });
+      svg.appendChild(g);
+    });
+    if (gstate.sel) highlight(edgeEls, gstate.sel);
+    return svg;
+  }
+  function highlight(edgeEls, day) {
+    edgeEls.forEach(function (p) { var on = Number(p.getAttribute('data-a')) === day || Number(p.getAttribute('data-b')) === day; p.classList.toggle('hot', on); p.classList.toggle('dim', !on); });
+  }
+  function showConcept(side, G, learned) {
+    clear(side);
+    var n = G.nodes.filter(function (x) { return x.day === gstate.sel; })[0];
+    if (!n) { side.appendChild(el('h2', { text: '概念卡片' })); side.appendChild(el('p', { class: 'explain', text: '点图里的一个圆,这里会显示它的一句话、所属那一天,和它连着的概念。' })); side.appendChild(el('p', { class: 'note', text: G.note })); return; }
+    var u = units[n.day], st = nodeStatus(n.day, learned), lane = G.lanes.filter(function (x) { return x.id === n.lane; })[0];
+    side.appendChild(el('h2', {}, [el('i', { class: 'dot ' + n.lane }), lane.name]));
+    side.appendChild(el('p', { class: 'gt', text: n.label }));
+    side.appendChild(el('p', { class: 'state', text: '第 ' + n.day + ' 天 · ' + (st === 'learned' ? '已学' : st === 'today' ? '今天的内容' : '还没学') }));
+    side.appendChild(el('p', { class: 'explain', text: n.hint }));
+    var rel = G.edges.filter(function (e) { return e.a === n.day || e.b === n.day; });
+    if (rel.length) {
+      side.appendChild(el('h2', { text: '相关的概念', style: 'margin-top:12px' }));
+      var ul = el('ul', { class: 'rel' });
+      rel.forEach(function (e) {
+        var o = G.nodes.filter(function (x) { return x.day === (e.a === n.day ? e.b : e.a); })[0];
+        ul.appendChild(el('li', {}, [el('button', { type: 'button', onclick: function () { gstate.sel = o.day; renderGraph(); } }, [el('b', { text: (e.kind === 'contrast' ? '对比 · ' : '呼应 · ') + o.label }), el('small', { text: e.why })])]));
+      });
+      side.appendChild(ul);
+    }
+    side.appendChild(el('p', { class: 'note', text: G.note }));
+    if (st === 'learned') side.appendChild(el('div', { class: 'row' }, [el('button', { type: 'button', class: 'btn ghost', text: '回到今天', onclick: function () { view = null; render(); window.scrollTo(0, 0); } })]));
   }
 
   /* ---------- 记录 ---------- */
@@ -282,9 +473,11 @@
 
   /* ---------- 路由 ---------- */
   function render() {
-    renderTop();
+    renderTop(); renderNav();
     if (view === 'settings') return renderSettings();
     if (!state.start) return renderStart();
+    if (view === 'stats') return renderStats();
+    if (view === 'graph') return renderGraph();
     var missed = L.missedDays(state.events, TODAY, state.start), mode = L.modeFor(missed), t = L.todayUnit(state.events, TODAY, state.start, C.meta.totalDays);
     if (t.state === 'notyet') { clear(app); return app.appendChild(el('div', { class: 'card' }, [el('h1', { text: '还没到第 1 天' }), el('p', { class: 'explain', text: '开始日期是 ' + state.start + '。' })])); }
     if (t.state === 'finished') { clear(app); return app.appendChild(el('div', { class: 'card' }, [el('h1', { text: '14 天内容已走完' }), el('p', { class: 'explain', text: '可以在“设置”里导出数据,去做两周复盘。' })])); }
@@ -310,17 +503,17 @@
     return { start: s, events: ev };
   }
   function boot() {
-    view = view === 'settings' ? 'settings' : null;
+    view = (view === 'settings' || view === 'stats' || view === 'graph') ? view : null;
     Promise.resolve(store.init()).then(function (r) {
       if (r && r.needsLogin) { document.getElementById('top').hidden = true; return renderLogin(); }
       return Promise.all([store.getStart(), store.getEvents()]).then(function (x) { state.start = x[0]; state.events = x[1] || []; render(); });
     }).catch(function (e) { clear(app); app.appendChild(el('div', { class: 'card' }, [el('p', { class: 'err', text: '加载失败:' + e.message }), el('button', { class: 'btn', type: 'button', text: '重试', onclick: boot })])); });
   }
-  document.getElementById('btnSettings').addEventListener('click', function () { view = view === 'settings' ? null : 'settings'; render(); });
   try {
     if (qs.get('mem') === '1') store = Store.createMemory(qs.get('seed') ? seed(qs.get('seed')) : null);
     else if (CFG.backend === 'supabase') store = Store.createSupabase(CFG, window.fetch.bind(window), window.localStorage);
     else store = Store.createLocal(window.localStorage);
   } catch (e) { clear(app); app.appendChild(el('p', { class: 'err center', text: '配置错误:' + e.message })); return; }
+  var rz; window.addEventListener('resize', function () { if (view !== 'graph') return; clearTimeout(rz); rz = setTimeout(function () { if (view === 'graph') renderGraph(); }, 180); });
   boot();
 })();
